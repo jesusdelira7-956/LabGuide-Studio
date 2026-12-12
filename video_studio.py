@@ -40,11 +40,49 @@ def _load_caption_font(size: int = 24) -> ImageFont.FreeTypeFont | ImageFont.Ima
     return ImageFont.load_default()
 
 
-def _build_caption_overlay_png(text: str, max_w: int, out_png: Path) -> tuple[int, int]:
+def _compute_caption_box_width(out_w: int, presenter_mode: str) -> int:
+    """Compute caption pill width with guaranteed clearance from bottom-right 280x280 PiP."""
+    if presenter_mode == "pip":
+        return max(360, min(out_w - 368, 1020))
+    return max(420, min(out_w - 80, 1140))
+
+
+def _build_timed_caption_cues(
+    caption_text: str,
+    dur_audio: float,
+    total_dur: float,
+    max_chars: int = 84,
+) -> list[tuple[float, float, str]]:
+    """Split caption text into complete, monotonically timed cues spanning [0, total_dur]."""
+    chunks = tts_engine._wrap_caption_chunks(caption_text, max_chars=max_chars)
+    if not chunks:
+        return [(0.0, max(0.5, total_dur), "")]
+    active_dur = max(0.5, min(dur_audio, total_dur))
+    total_chars = max(1, sum(len(c) for c in chunks))
+    cues: list[tuple[float, float, str]] = []
+    cursor = 0.0
+    for idx, chunk in enumerate(chunks):
+        if idx == len(chunks) - 1:
+            end = max(cursor + 0.35, total_dur)
+        else:
+            slice_dur = active_dur * (len(chunk) / total_chars)
+            end = min(active_dur, cursor + max(0.4, slice_dur))
+        cues.append((round(cursor, 3), round(end, 3), chunk))
+        cursor = end
+    return cues
+
+
+def _build_caption_overlay_png(
+    text: str,
+    max_w: int,
+    out_png: Path,
+    badge_text: str = "",
+) -> tuple[int, int]:
     """Render a crisp translucent dark caption bar PNG for CPU FFmpeg overlay."""
     clean = tts_engine.strip_pause_tags(text)
-    font = _load_caption_font(22)
-    dummy = Image.new("RGBA", (max_w, 120), (0, 0, 0, 0))
+    font = _load_caption_font(23)
+    badge_font = _load_caption_font(14)
+    dummy = Image.new("RGBA", (max_w, 160), (0, 0, 0, 0))
     d = ImageDraw.Draw(dummy)
 
     words = clean.split()
@@ -53,7 +91,7 @@ def _build_caption_overlay_png(text: str, max_w: int, out_png: Path) -> tuple[in
     for w in words:
         cand = " ".join([*cur, w])
         bbox = d.textbbox((0, 0), cand, font=font)
-        if bbox[2] - bbox[0] <= max_w - 48 or not cur:
+        if bbox[2] - bbox[0] <= max_w - 56 or not cur:
             cur.append(w)
         else:
             lines.append(" ".join(cur))
@@ -64,12 +102,22 @@ def _build_caption_overlay_png(text: str, max_w: int, out_png: Path) -> tuple[in
     if not lines:
         lines = [""]
 
-    h = 24 + len(lines) * 32
+    top_pad = 34 if badge_text else 14
+    h = top_pad + 12 + len(lines) * 32
     overlay = Image.new("RGBA", (max_w, h), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
-    od.rounded_rectangle((0, 0, max_w - 1, h - 1), radius=12, fill=(11, 17, 32, 220), outline=(56, 189, 248, 220), width=2)
+    od.rounded_rectangle(
+        (0, 0, max_w - 1, h - 1),
+        radius=12,
+        fill=(11, 17, 32, 232),
+        outline=(56, 189, 248, 225),
+        width=2,
+    )
+    od.rounded_rectangle((0, 6, 6, h - 7), radius=3, fill=(56, 189, 248, 255))
+    if badge_text:
+        od.text((22, 10), badge_text.upper(), fill=(56, 189, 248, 255), font=badge_font)
     for idx, line in enumerate(lines):
-        od.text((20, 12 + idx * 30), line, fill=(248, 250, 252, 255), font=font)
+        od.text((22, top_pad + idx * 31), line, fill=(248, 250, 252, 255), font=font)
     overlay.save(out_png, "PNG")
     return max_w, h
 
@@ -93,6 +141,7 @@ def _render_single_segment(
         str(uia.get("narration_script") or "").strip()
         or f"Step {num}: {step.get('step_title') or ''}. {step.get('step_instruction') or ''} {step.get('step_note') or ''}".strip()
     )
+    caption_text = str(uia.get("caption_script") or "").strip() or narration
 
     mp3_path = session_dir / "assets" / "audio" / f"step_{num:03d}.mp3"
     tts_res = tts_engine.synthesize_text_to_audio(
@@ -103,7 +152,7 @@ def _render_single_segment(
         allow_download=False,
     )
     dur_audio = float(tts_res["duration_sec"])
-    total_dur = max(1.5, round(dur_audio + 0.75, 2))
+    total_dur = max(1.5, round(dur_audio + 0.50, 2))
 
     full_img_path = session_dir / str(step["full_image"])
     with Image.open(full_img_path) as im:
@@ -117,7 +166,7 @@ def _render_single_segment(
         tmp_dir = Path(tmp)
         inputs = ["-loop", "1", "-i", str(full_img_path), "-i", str(mp3_path)]
 
-        # Base video stream: optional smooth zoom-to-click via FFmpeg zoompan
+        # Base video stream: 2x supersampled smooth cosine zoom-to-click via FFmpeg zoompan
         mon = uia.get("monitor") or {"left": 0, "top": 0}
         rel_x = int(step.get("x") or out_w // 2) - int(mon.get("left", 0))
         rel_y = int(step.get("y") or out_h // 2) - int(mon.get("top", 0))
@@ -126,26 +175,33 @@ def _render_single_segment(
 
         if zoom_to_click and step.get("event_type") != "slide":
             base_v = (
-                f"[0:v]scale={out_w}:{out_h},"
-                f"zoompan=z='min(1.22,1+0.22*on/{total_frames})':"
-                f"x='iw*{nx:.3f}-iw/zoom/2':y='ih*{ny:.3f}-ih/zoom/2':"
+                f"[0:v]scale={out_w * 2}:{out_h * 2}:flags=lanczos,"
+                f"zoompan=z='1+0.12*0.5*(1-cos(PI*min(1,on/{total_frames})))':"
+                f"x='max(0,min(iw-iw/zoom,iw*{nx:.3f}-iw/zoom/2))':"
+                f"y='max(0,min(ih-ih/zoom,ih*{ny:.3f}-ih/zoom/2))':"
                 f"d={total_frames}:s={out_w}x{out_h}:fps=30[vbase]"
             )
         else:
-            base_v = f"[0:v]scale={out_w}:{out_h},fps=30[vbase]"
+            base_v = f"[0:v]scale={out_w}:{out_h}:flags=lanczos,fps=30[vbase]"
 
         filters = [base_v]
         cur_label = "vbase"
         next_input_idx = 2
 
         if burn_captions:
-            cap_png = tmp_dir / "caption.png"
-            cap_w = min(out_w - 360, 960) if presenter_mode == "pip" else min(out_w - 80, 1100)
-            _build_caption_overlay_png(narration, max(420, cap_w), cap_png)
-            inputs.extend(["-loop", "1", "-i", str(cap_png)])
-            filters.append(f"[{cur_label}][{next_input_idx}:v]overlay=28:H-h-24:shortest=1[vcap]")
-            cur_label = "vcap"
-            next_input_idx += 1
+            cap_w = _compute_caption_box_width(out_w, presenter_mode)
+            cues = _build_timed_caption_cues(caption_text, dur_audio, total_dur)
+            for c_idx, (c_start, c_end, c_text) in enumerate(cues):
+                cap_png = tmp_dir / f"cap_{c_idx:02d}.png"
+                _build_caption_overlay_png(c_text, cap_w, cap_png, badge_text=f"Step {num}")
+                inputs.extend(["-loop", "1", "-i", str(cap_png)])
+                next_label = f"vcap{c_idx}"
+                filters.append(
+                    f"[{cur_label}][{next_input_idx}:v]overlay=28:H-h-28:shortest=1:"
+                    f"enable='between(t,{c_start:.3f},{c_end:.3f})'[{next_label}]"
+                )
+                cur_label = next_label
+                next_input_idx += 1
 
         if presenter_mode == "pip":
             pip_mp4 = tmp_dir / "pip.mp4"
@@ -176,6 +232,8 @@ def _render_single_segment(
             f"[{cur_label}]",
             "-map",
             "[aout]",
+            "-r",
+            "30",
             "-c:v",
             "libx264",
             "-preset",
@@ -186,6 +244,10 @@ def _render_single_segment(
             "yuv420p",
             "-c:a",
             "aac",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
             "-b:a",
             "128k",
             "-t",
@@ -196,7 +258,229 @@ def _render_single_segment(
 
     return {
         "step_num": num,
-        "text": narration,
+        "segment_kind": "step",
+        "text": caption_text,
+        "narration": narration,
+        "duration_sec": total_dur,
+        "tts_engine": tts_res["engine"],
+        "voice": tts_res["voice"],
+    }
+
+
+def _render_brand_card_image(
+    kind: str,
+    out_w: int,
+    out_h: int,
+    title: str,
+    subtitle: str,
+    pills: list[str],
+    out_png: Path,
+) -> Path:
+    """Render a branded 16:10 dark-mode intro or outro card using Jesse in the Lab assets."""
+    assets_dir = PROJECT_DIR / "assets" / "brand"
+    bg_path = assets_dir / "jesse_lab_bg.jpg"
+    logo_path = assets_dir / "jesse_lab_logo.png"
+
+    if bg_path.is_file():
+        with Image.open(bg_path) as bg_im:
+            bg_rgb = bg_im.convert("RGB")
+            scale = max(out_w / bg_rgb.width, out_h / bg_rgb.height)
+            rw, rh = int(round(bg_rgb.width * scale)), int(round(bg_rgb.height * scale))
+            bg_resized = bg_rgb.resize((rw, rh), Image.Resampling.LANCZOS)
+            left = max(0, (rw - out_w) // 2)
+            top = max(0, (rh - out_h) // 2)
+            canvas = bg_resized.crop((left, top, left + out_w, top + out_h)).convert("RGBA")
+    else:
+        canvas = Image.new("RGBA", (out_w, out_h), (11, 17, 32, 255))
+
+    scrim = Image.new("RGBA", (out_w, out_h), (11, 17, 32, 212))
+    canvas = Image.alpha_composite(canvas, scrim)
+    d = ImageDraw.Draw(canvas)
+
+    # Subtle cyan border frame
+    d.rounded_rectangle((36, 36, out_w - 37, out_h - 37), radius=24, outline=(56, 189, 248, 95), width=2)
+
+    center_x = out_w // 2
+    y_cursor = 110
+
+    if logo_path.is_file():
+        logo_sz = 160
+        with Image.open(logo_path) as lim:
+            logo_rgba = lim.convert("RGBA").resize((logo_sz, logo_sz), Image.Resampling.LANCZOS)
+        d.ellipse(
+            (center_x - logo_sz // 2 - 6, y_cursor - 6, center_x + logo_sz // 2 + 6, y_cursor + logo_sz + 6),
+            outline=(56, 189, 248, 220),
+            width=4,
+        )
+        canvas.paste(logo_rgba, (center_x - logo_sz // 2, y_cursor), logo_rgba)
+        y_cursor += logo_sz + 32
+    else:
+        y_cursor += 60
+
+    f_eyebrow = _load_caption_font(18)
+    f_title = _load_caption_font(46)
+    f_sub = _load_caption_font(24)
+    f_pill = _load_caption_font(18)
+
+    eyebrow = "JESSE IN THE LAB  ·  OPEN SOURCE" if kind == "intro" else "READY TO RECORD  ·  MIT LICENSE"
+    eb_box = d.textbbox((0, 0), eyebrow, font=f_eyebrow)
+    d.text((center_x - (eb_box[2] - eb_box[0]) // 2, y_cursor), eyebrow, fill=(56, 189, 248, 255), font=f_eyebrow)
+    y_cursor += 38
+
+    t_box = d.textbbox((0, 0), title, font=f_title)
+    d.text((center_x - (t_box[2] - t_box[0]) // 2, y_cursor), title, fill=(248, 250, 252, 255), font=f_title)
+    y_cursor += 66
+
+    s_box = d.textbbox((0, 0), subtitle, font=f_sub)
+    d.text((center_x - (s_box[2] - s_box[0]) // 2, y_cursor), subtitle, fill=(203, 213, 225, 255), font=f_sub)
+    y_cursor += 58
+
+    if pills:
+        pill_widths = []
+        for p in pills[:3]:
+            pb = d.textbbox((0, 0), p, font=f_pill)
+            pill_widths.append((p, (pb[2] - pb[0]) + 44))
+        gap = 18
+        total_pw = sum(w for _, w in pill_widths) + gap * (len(pill_widths) - 1)
+        px = center_x - total_pw // 2
+        for p_text, pw in pill_widths:
+            d.rounded_rectangle(
+                (px, y_cursor, px + pw, y_cursor + 44),
+                radius=22,
+                fill=(30, 41, 59, 230),
+                outline=(56, 189, 248, 175),
+                width=2,
+            )
+            pb = d.textbbox((0, 0), p_text, font=f_pill)
+            d.text((px + (pw - (pb[2] - pb[0])) // 2, y_cursor + 11), p_text, fill=(241, 245, 249, 255), font=f_pill)
+            px += pw + gap
+
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(out_png, "PNG")
+    return out_png
+
+
+def _render_brand_card_segment(
+    kind: str,
+    session_dir: Path,
+    seg_path: Path,
+    ffmpeg_exe: Path,
+    out_w: int,
+    out_h: int,
+    voice: str,
+    speed: float,
+    narration: str,
+    caption_text: str,
+    burn_captions: bool,
+) -> dict[str, Any]:
+    """Render an intro hook or closing summary segment with Kokoro TTS and synced captions."""
+    mp3_path = session_dir / "assets" / "audio" / f"{kind}.mp3"
+    tts_res = tts_engine.synthesize_text_to_audio(
+        text=narration,
+        mp3_path=mp3_path,
+        voice=voice,
+        speed=speed,
+        allow_download=False,
+    )
+    dur_audio = float(tts_res["duration_sec"])
+    total_dur = max(3.5, round(dur_audio + 0.65, 2))
+    total_frames = max(30, int(math.ceil(total_dur * 30.0)))
+
+    title = "LabGuide Studio v3.0" if kind == "intro" else "100% Local. Zero Cloud."
+    subtitle = (
+        "Private Windows 11 Workflow Recorder & AI SOP Studio"
+        if kind == "intro"
+        else "Gemma 4 E4B Vision  ·  Kokoro CPU TTS  ·  1-Click Exports"
+    )
+    pills = (
+        ["0 Cloud Uploads", "8 GB VRAM Safe", "Kokoro CPU TTS"]
+        if kind == "intro"
+        else ["Standalone HTML & DOCX", "Manual PII Redaction", "replay.py Automation"]
+    )
+    badge = "Jesse in the Lab" if kind == "intro" else "Summary"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        card_png = tmp_dir / f"{kind}_card.png"
+        _render_brand_card_image(kind, out_w, out_h, title, subtitle, pills, card_png)
+
+        inputs = ["-loop", "1", "-i", str(card_png), "-i", str(mp3_path)]
+        if kind == "intro":
+            zoom_expr = f"1+0.06*0.5*(1-cos(PI*min(1,on/{total_frames})))"
+            fade_tail = ""
+        else:
+            zoom_expr = f"1.06-0.06*0.5*(1-cos(PI*min(1,on/{total_frames})))"
+            fade_start = max(0.2, total_dur - 0.55)
+            fade_tail = f",fade=t=out:st={fade_start:.2f}:d=0.55"
+
+        base_v = (
+            f"[0:v]scale={out_w * 2}:{out_h * 2}:flags=lanczos,"
+            f"zoompan=z='{zoom_expr}':"
+            f"x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':"
+            f"d={total_frames}:s={out_w}x{out_h}:fps=30{fade_tail}[vbase]"
+        )
+        filters = [base_v]
+        cur_label = "vbase"
+        next_input_idx = 2
+
+        if burn_captions:
+            cap_w = _compute_caption_box_width(out_w, "none")
+            cues = _build_timed_caption_cues(caption_text, dur_audio, total_dur, max_chars=88)
+            for c_idx, (c_start, c_end, c_text) in enumerate(cues):
+                cap_png = tmp_dir / f"{kind}_cap_{c_idx:02d}.png"
+                _build_caption_overlay_png(c_text, cap_w, cap_png, badge_text=badge)
+                inputs.extend(["-loop", "1", "-i", str(cap_png)])
+                next_label = f"vcap{c_idx}"
+                filters.append(
+                    f"[{cur_label}][{next_input_idx}:v]overlay=(W-w)/2:H-h-28:shortest=1:"
+                    f"enable='between(t,{c_start:.3f},{c_end:.3f})'[{next_label}]"
+                )
+                cur_label = next_label
+                next_input_idx += 1
+
+        filters.append("[1:a]apad[aout]")
+        filter_complex = ";".join(filters)
+
+        seg_path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            str(ffmpeg_exe),
+            "-y",
+            *inputs,
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            f"[{cur_label}]",
+            "-map",
+            "[aout]",
+            "-r",
+            "30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-b:a",
+            "128k",
+            "-t",
+            str(total_dur),
+            str(seg_path),
+        ]
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+    return {
+        "step_num": 0 if kind == "intro" else 999,
+        "segment_kind": kind,
+        "text": caption_text,
+        "narration": narration,
         "duration_sec": total_dur,
         "tts_engine": tts_res["engine"],
         "voice": tts_res["voice"],
@@ -239,6 +523,11 @@ def render_session_video_sop(
     consent_confirmed: bool = False,
     zoom_to_click: bool = True,
     burn_captions: bool = True,
+    include_intro_outro: bool = False,
+    intro_narration: Optional[str] = None,
+    intro_caption: Optional[str] = None,
+    outro_narration: Optional[str] = None,
+    outro_caption: Optional[str] = None,
 ) -> dict[str, Any]:
     """Render full CPU-only video SOP (Kokoro TTS + zoom-to-click + optional legal PiP + SRT)."""
     if presenter_mode not in {"none", "pip"}:
@@ -257,6 +546,11 @@ def render_session_video_sop(
     if not steps:
         raise ValueError("Cannot render video for a session with 0 steps.")
 
+    first_img = resolved / str(steps[0]["full_image"])
+    with Image.open(first_img) as im:
+        out_w = im.width - (im.width % 2)
+        out_h = im.height - (im.height % 2)
+
     cache_dir = resolved / ".video_cache"
     if cache_dir.exists():
         shutil.rmtree(cache_dir)
@@ -266,6 +560,33 @@ def render_session_video_sop(
     seg_paths: list[Path] = []
     cursor_sec = 0.0
     used_engine = "sapi"
+
+    if include_intro_outro:
+        intro_narr = intro_narration or (
+            "Welcome to LabGuide Studio by Jesse in the Lab. "
+            "Turn Windows workflows into private, AI-narrated guides in minutes."
+        )
+        intro_cap = intro_caption or intro_narr
+        intro_seg = cache_dir / "intro_seg.mp4"
+        intro_info = _render_brand_card_segment(
+            kind="intro",
+            session_dir=resolved,
+            seg_path=intro_seg,
+            ffmpeg_exe=ffmpeg_exe,
+            out_w=out_w,
+            out_h=out_h,
+            voice=voice,
+            speed=speed,
+            narration=intro_narr,
+            caption_text=intro_cap,
+            burn_captions=burn_captions,
+        )
+        used_engine = intro_info["tts_engine"]
+        intro_info["start_sec"] = round(cursor_sec, 3)
+        cursor_sec += float(intro_info["duration_sec"])
+        timings.append(intro_info)
+        seg_paths.append(intro_seg)
+
     for step in steps:
         num = int(step["step_num"])
         seg_path = cache_dir / f"seg_{num:03d}.mp4"
@@ -288,6 +609,32 @@ def render_session_video_sop(
         timings.append(info)
         seg_paths.append(seg_path)
 
+    if include_intro_outro:
+        outro_narr = outro_narration or (
+            "That is LabGuide Studio version three: zero cloud uploads, local Gemma 4 E4B, "
+            "and one-click exports. Built by Jesse in the Lab."
+        )
+        outro_cap = outro_caption or outro_narr
+        outro_seg = cache_dir / "outro_seg.mp4"
+        outro_info = _render_brand_card_segment(
+            kind="outro",
+            session_dir=resolved,
+            seg_path=outro_seg,
+            ffmpeg_exe=ffmpeg_exe,
+            out_w=out_w,
+            out_h=out_h,
+            voice=voice,
+            speed=speed,
+            narration=outro_narr,
+            caption_text=outro_cap,
+            burn_captions=burn_captions,
+        )
+        used_engine = outro_info["tts_engine"]
+        outro_info["start_sec"] = round(cursor_sec, 3)
+        cursor_sec += float(outro_info["duration_sec"])
+        timings.append(outro_info)
+        seg_paths.append(outro_seg)
+
     out_mp4 = resolved / "walkthrough.mp4"
     _concat_segments(seg_paths, out_mp4, ffmpeg_exe)
 
@@ -302,6 +649,7 @@ def render_session_video_sop(
         "consent_confirmed": consent_confirmed,
         "zoom_to_click": zoom_to_click,
         "burn_captions": burn_captions,
+        "include_intro_outro": include_intro_outro,
         "timings": timings,
     }
     (cache_dir / "render_config.json").write_text(json.dumps(render_meta, indent=2), encoding="utf-8")
@@ -391,6 +739,14 @@ def rerender_single_step(
     seg_paths: list[Path] = []
     new_timings: list[dict[str, Any]] = []
     cursor = 0.0
+    intro_seg = cache_dir / "intro_seg.mp4"
+    if cfg.get("include_intro_outro") and intro_seg.is_file():
+        intro_info = dict(old_timings.get(0) or {"step_num": 0, "segment_kind": "intro", "text": "", "duration_sec": 4.0})
+        intro_info["start_sec"] = round(cursor, 3)
+        cursor += float(intro_info["duration_sec"])
+        new_timings.append(intro_info)
+        seg_paths.append(intro_seg)
+
     for s in steps:
         num = int(s["step_num"])
         sp = cache_dir / f"seg_{num:03d}.mp4"
@@ -414,6 +770,14 @@ def rerender_single_step(
         cursor += float(info["duration_sec"])
         new_timings.append(info)
         seg_paths.append(sp)
+
+    outro_seg = cache_dir / "outro_seg.mp4"
+    if cfg.get("include_intro_outro") and outro_seg.is_file():
+        outro_info = dict(old_timings.get(999) or {"step_num": 999, "segment_kind": "outro", "text": "", "duration_sec": 5.0})
+        outro_info["start_sec"] = round(cursor, 3)
+        cursor += float(outro_info["duration_sec"])
+        new_timings.append(outro_info)
+        seg_paths.append(outro_seg)
 
     out_mp4 = resolved / "walkthrough.mp4"
     _concat_segments(seg_paths, out_mp4, ffmpeg_exe)

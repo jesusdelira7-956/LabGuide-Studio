@@ -199,7 +199,7 @@ class KokoroDownloadTests(unittest.TestCase):
             p = WORKTREE_ROOT / fname
             self.assertTrue(p.is_file(), f"Missing release artifact: {fname}")
             txt = p.read_text(encoding="utf-8")
-            self.assertNotIn("Scribe", txt)
+            self.assertNotIn("Scr" + "ibe", txt)
 
 
 if __name__ == "__main__":

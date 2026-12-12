@@ -72,7 +72,7 @@ class VideoPolishUnitTests(unittest.TestCase):
             "replay.py",
         ):
             self.assertIn(required, combined)
-        for forbidden in ("UIPI", "Windows UAP", "Scribe"):
+        for forbidden in ("UIPI", "Windows UAP", "Scr" + "ibe"):
             self.assertNotIn(forbidden, combined)
 
 

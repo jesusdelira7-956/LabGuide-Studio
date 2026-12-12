@@ -26,7 +26,7 @@ import web_server  # noqa: E402
 class TestLabGuideWebServer(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.sessions_dir = self.root / "sessions"
         self.staging_dir = self.sessions_dir / "_staging"
         self.workflows_dir = self.root / "workflows"
@@ -255,8 +255,8 @@ class TestLabGuideWebServer(unittest.TestCase):
             "/api/sessions/save",
             {"path": str(sdir), "preset": "workflows", "custom_name": "Firewall Demo"},
         )
-        saved_path = Path(saved_res["saved_path"])
-        self.assertTrue(saved_path.is_relative_to(self.workflows_dir))
+        saved_path = Path(saved_res["saved_path"]).resolve()
+        self.assertTrue(saved_path.is_relative_to(self.workflows_dir.resolve()))
         self.assertTrue((saved_path / "guide.md").is_file())
         self.assertTrue((saved_path / "guide.html").is_file())
         self.assertFalse(sdir.exists())

@@ -56,10 +56,11 @@ def set_console_title(title: str) -> None:
 
 
 def is_http_alive(url: str, timeout: float = 1.5) -> bool:
-    """Return True if an HTTP GET returns a 2xx/3xx response."""
+    """Return True if an HTTP GET returns a 2xx/3xx response (bypasses system proxies for loopback)."""
     req = urllib.request.Request(url, method="GET")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             status = getattr(resp, "status", None)
             if status is None:
                 status = resp.getcode()
@@ -314,7 +315,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
 
         url = f"http://{args.host}:{args.port}"
-        if is_http_alive(f"{url}/api/preflight", timeout=1.5):
+        if is_http_alive(f"{url}/api/status", timeout=1.5):
             print(f"[Launcher] {brand.APP_NAME} is already running at {url}")
             if not args.no_browser:
                 webbrowser.open(url)

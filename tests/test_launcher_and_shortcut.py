@@ -103,7 +103,7 @@ class TestLauncherAndShortcut(unittest.TestCase):
 
     def test_launcher_http_probe_and_ollama_bootstrap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
+            tmp_root = Path(tmp).resolve()
             patchers = [
                 mock.patch.object(session_manager, "SESSIONS_DIR", tmp_root / "sessions"),
                 mock.patch.object(session_manager, "STAGING_DIR", tmp_root / "sessions" / "_staging"),
@@ -122,13 +122,13 @@ class TestLauncherAndShortcut(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
-                    self.assertTrue(launcher.is_http_alive(f"http://127.0.0.1:{port}/api/preflight"))
+                    self.assertTrue(launcher.is_http_alive(f"http://127.0.0.1:{port}/api/status"))
                 finally:
                     server.shutdown()
                     server.server_close()
                     thread.join(timeout=3.0)
 
-                self.assertFalse(launcher.is_http_alive(f"http://127.0.0.1:{port}/api/preflight", timeout=0.4))
+                self.assertFalse(launcher.is_http_alive(f"http://127.0.0.1:{port}/api/status", timeout=0.4))
             finally:
                 for pt in reversed(patchers):
                     pt.stop()

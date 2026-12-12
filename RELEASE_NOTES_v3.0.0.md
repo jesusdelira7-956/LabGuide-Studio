@@ -1,45 +1,26 @@
-# LabGuide Studio v3.0.0 — Release Notes
+# LabGuide Studio `v3.0.0`
 
-**Publisher:** Jesse in the Lab  
-**License:** MIT License  
-**Release Date:** 2026-12-12  
+**Release Highlights:** **LabGuide Studio `v3.0.0`** (by **Jesse in the Lab**) brings a 1-click ~300 MB CPU-only **Kokoro-82M** neural voice weight download option, a repolished official walkthrough (`00_how_to_use_labguide_studio`), and Windows CI/path reliability hardening—all while preserving 100% local execution, loopback-only (`127.0.0.1`) privacy, zero telemetry, and strict VRAM discipline (`0 MB` VRAM for CPU TTS/OCR/media steps, `>= 1200 MB` free VRAM headroom on 8 GB GPUs, and `keep_alive="0"` on Ollama).
 
 ---
 
-## Highlights
+### What's New in `v3.0.0`
 
-### 1. 1-Click Kokoro-82M CPU Neural Voice Downloader (0 MB VRAM)
-- **Explicit User-Triggered Download:** Install the `~115–310 MB` Kokoro-82M ONNX weights (`kokoro-v1.0.int8.onnx` + `voices-v1.0.bin`) directly from:
-  - **Web UI:** *Electronic & Video Studio* tab or *System Readiness* tab (`Download Kokoro-82M Voices (CPU)`).
-  - **Installer:** `Install.cmd --with-kokoro` (or interactive prompt) and `install.ps1 -WithKokoro`.
-  - **CLI:** `python launcher.py --download-kokoro`.
-- **Atomic & Verified:** Downloads to `.part` temporary files, verifies minimum size and SHA-256 digests (`kokoro_manifest.json`), and cleans up partial files on any network error.
-- **Zero Silent Downloads & Offline Fallback:** Never downloads silently on startup. When weights are absent, LabGuide Studio falls back cleanly to Windows SAPI (`Microsoft Zira Desktop`) with `0 MB` GPU VRAM usage.
+#### 1. 1-Click ~300 MB CPU Kokoro-82M Voice Download
+* **Explicit 1-Click Flow:** Added a user-triggered ~300 MB CPU Kokoro-82M voice weight download option in the **Web UI** and **`Install.cmd`** (rather than downloading silently on startup).
+* **Zero VRAM Overhead & Clean Fallback:** Runs on CPU (`0 MB` VRAM) with clean failure/cleanup handling and automatic fallback to **Windows SAPI** when Kokoro weights are not installed.
 
-### 2. Polished Official Walkthrough & Video Studio Upgrades
-- **Timed Non-Overlapping Captions:** Multi-cue caption pills synchronized with `walkthrough.srt`, sized with a guaranteed clearance gap from the bottom-right `280x280` PiP presenter bubble.
-- **Branded Intro & Outro Cards:** Automated Jesse in the Lab opening hook and closing summary card with uniform `1440x900`, `30 fps`, `aac 44100 Hz` stereo encoding.
-- **Smooth 2x Lanczos Zoom-to-Click:** Supersampled cosine ease-in-out camera motion (`1.00 -> 1.12`) focused on each step's UIA target coordinates.
+#### 2. Repolished Official Walkthrough (`00_how_to_use_labguide_studio`)
+* **Tighter Pacing & Technical Clarity:** Refactored step narration and captions into concise beats with separated narration and caption scripts (`Windows UAC`, `setting keep_alive to zero frees roughly 6.13 GB of VRAM`, `Gemma 4 E4B`, `sessions/_staging/`, `assets/raw/`, and `replay.py`), bringing the walkthrough runtime down from `230.91s` to `118.65s` on Kokoro CPU synthesis.
+* **Visual & Caption Polish:** Added multi-cue timed captions with guaranteed clearance from the bottom-right `280x280` PiP presenter, 2x Lanczos supersampled ease-in-out zoom motion, branded intro/outro cards with **Jesse in the Lab** assets, and normalized `1440x900` @ `30fps` (`yuv420p`, `aac 44100 Hz` stereo) output.
 
-### 3. Windows 11 CI & Path Hardening
-- **Fast Liveness Probe:** `launcher.is_http_alive()` probes `/api/about` instead of blocking on external Ollama checks.
-- **Windows 8.3 Short-Path Canonicalization:** Consistent `.resolve()` normalization across `session_manager.py` and `tests/test_web_server.py`.
-- **Node 24 GitHub Actions:** Updated `.github/workflows/ci.yml` to `actions/checkout@v5` and `actions/setup-python@v6`.
+#### 3. Windows CI & Path Hardening
+* **Non-Blocking Loopback Liveness Checks:** Switched launcher liveness probing from `/api/preflight` to `/api/status` and bypassed system HTTP proxies on loopback (`127.0.0.1`) so offline runners and local proxy environments do not stall or fail probes.
+* **Windows 8.3 Short-Path Normalization:** Canonicalized test/workspace paths with `.resolve()` so Windows 8.3 short paths (`RUNNER~1`) match expanded paths (`runneradmin`) reliably.
+* **Node 24 Action Compatibility:** Updated `.github/workflows/ci.yml` to Node 24-compatible action majors (`actions/checkout@v7` and `actions/setup-python@v7`) to clear Node 20 deprecation warnings.
 
 ---
 
-## Privacy, Security & Hardware Invariants
-- **100% Local Execution:** Zero cloud APIs, zero telemetry.
-- **Loopback Only:** Web UI binds strictly to `127.0.0.1:8897` with origin checks on `POST` endpoints.
-- **GPU Headroom:** Kokoro-82M, RapidOCR, Pillow, and FFmpeg `libx264` run strictly on CPU (`0 MB` VRAM). Local Ollama calls use `keep_alive="0"` to preserve `>= 1,200 MB` free VRAM on 8 GB GPUs (e.g., RX 6650 XT).
-
----
-
-## Quick Install (Windows 11)
-```powershell
-# PowerShell Bootstrapper
-.\install.ps1 -WithKokoro
-
-# Or Batch Installer
-Install.cmd --with-kokoro
-```
+### Verification & Architecture Guardrails
+* **Strict Unit Tests:** All `32/32` unit tests pass under `-W error::DeprecationWarning -W error::ResourceWarning`, with clean-room brand verification returning zero legacy hits.
+* **Local-First & VRAM Safe:** 100% local execution on `127.0.0.1`, zero cloud dependencies or telemetry, `0 MB` VRAM on Kokoro CPU TTS/RapidOCR/FFmpeg steps, `keep_alive="0"` on Ollama calls, and `>= 1200 MB` free VRAM headroom on 8 GB GPUs.

@@ -273,6 +273,7 @@ def run_dependency_bootstrap(
             "engine": voice_info.get("engine"),
             "kokoro_ready": bool(voice_info.get("kokoro_ready", False)),
             "voice_count": len(voice_info.get("voices", [])),
+            "kokoro_status": voice_info.get("kokoro_status", {}),
         },
     }
 
@@ -290,7 +291,42 @@ def run_dependency_bootstrap(
         f"(kokoro_ready={summary['tts']['kokoro_ready']}, voices={summary['tts']['voice_count']}), "
         f"avatars={summary['avatars_ready']}"
     )
+    if not summary["tts"]["kokoro_ready"]:
+        print(
+            "[Hint] Optional Kokoro-82M CPU voices not installed; run 'launcher.py --download-kokoro' "
+            "or click Download in the Web UI (Windows SAPI fallback active, 0 MB VRAM)."
+        )
     return summary
+
+
+def run_kokoro_download(force: bool = False) -> int:
+    """Explicitly download Kokoro-82M CPU voice weights (~115-310 MB, 0 MB VRAM)."""
+    print("[Kokoro] Downloading Kokoro-82M CPU neural voice weights (~115-310 MB, 0 MB VRAM)...")
+    last_milestone = {"pct": -1}
+
+    def _progress(fname: str, pct: int, msg: str) -> None:
+        bucket = (int(pct) // 20) * 20
+        if bucket != last_milestone["pct"] or int(pct) == 100:
+            last_milestone["pct"] = bucket
+            print(f"[Kokoro] {pct:3d}% | {msg}")
+
+    try:
+        res = tts_engine.download_kokoro_models(progress_cb=_progress, force=force)
+        print(
+            f"[Kokoro] Ready: {res.get('model_file')} ({res.get('model_size_mb')} MB) + "
+            f"{res.get('voices_file')} ({res.get('voices_size_mb')} MB)"
+        )
+        print(
+            f"[Kokoro] Execution provider: {res.get('execution_provider')} "
+            f"({res.get('vram_mb', 0)} MB GPU VRAM)"
+        )
+        return 0
+    except Exception as exc:
+        print(
+            f"[Kokoro WARN] Download failed: {exc}. Windows SAPI fallback remains active (0 MB VRAM).",
+            file=sys.stderr,
+        )
+        return 1
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -301,9 +337,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--no-browser", action="store_true", help="Do not open the browser automatically")
     parser.add_argument("--check-only", action="store_true", help="Run dependency checks and exit cleanly")
     parser.add_argument("--no-auto-install", action="store_true", help="Skip automatic pip install of missing packages")
+    parser.add_argument("--download-kokoro", action="store_true", help="Download optional Kokoro-82M CPU voice weights (~115-310 MB, 0 MB VRAM) and exit")
+    parser.add_argument("--force-kokoro", action="store_true", help="Re-download Kokoro-82M CPU voice weights even if already present")
     args = parser.parse_args(argv)
 
     set_console_title(f"{brand.APP_NAME} v{brand.APP_VERSION} — {brand.PUBLISHER} (Port {args.port})")
+
+    if args.download_kokoro:
+        return run_kokoro_download(force=args.force_kokoro)
 
     try:
         summary = run_dependency_bootstrap(

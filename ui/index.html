@@ -298,6 +298,20 @@
                       </div>
                     </div>
 
+                    <div id="kokoro-voice-banner" class="kokoro-banner">
+                      <div class="kokoro-banner-row">
+                        <div>
+                          <strong>Kokoro-82M Neural Voices</strong>
+                          <span id="kokoro-status-badge" class="pill pill-neutral">Checking...</span>
+                          <div id="kokoro-status-detail" class="hint">~115–310 MB CPU-only (0 MB VRAM) &middot; Windows SAPI fallback works offline.</div>
+                        </div>
+                        <button type="button" id="btn-download-kokoro" class="btn btn-accent btn-sm">
+                          Download Kokoro-82M Voices (CPU)
+                        </button>
+                      </div>
+                      <progress id="kokoro-progress-bar" class="kokoro-progress" max="100" value="0" hidden></progress>
+                    </div>
+
                     <fieldset class="radio-group">
                       <legend>Presenter Mode</legend>
                       <label class="radio-card">
@@ -552,6 +566,18 @@
                   Verify everything needed for LabGuide Studio to capture high-DPI coordinates, read UI Automation metadata, redact PII locally, and generate AI step descriptions smoothly.
                 </p>
                 <div id="readiness-grid" class="readiness-grid"></div>
+                <div id="readiness-kokoro-card" class="kokoro-banner kokoro-ready-card">
+                  <div class="kokoro-banner-row">
+                    <div>
+                      <strong>Kokoro-82M Neural TTS (CPU-Only, 0 MB VRAM)</strong>
+                      <div id="readiness-kokoro-status" class="hint">Checking local Kokoro-82M weights...</div>
+                    </div>
+                    <button type="button" id="btn-readiness-download-kokoro" class="btn btn-accent btn-sm">
+                      Download Kokoro-82M (CPU, 0 MB VRAM)
+                    </button>
+                  </div>
+                  <progress id="readiness-kokoro-progress" class="kokoro-progress" max="100" value="0" hidden></progress>
+                </div>
               </div>
 
               <div class="card">
@@ -577,7 +603,7 @@ ollama pull gemma4:e4b</code></pre>
 
                 <div class="command-block">
                   <div class="command-head">
-                    <span>3. Recording Elevated / Admin Apps (Windows UIPI)</span>
+                    <span>3. Recording Elevated / Admin Apps (Windows UAC)</span>
                     <button type="button" class="btn btn-sm btn-outline" data-copy-target="cmd-admin">Copy</button>
                   </div>
                   <pre id="cmd-admin" role="region" aria-label="Elevated terminal command" tabindex="0"><code># Right-click Windows Terminal -> Run as Administrator, then:

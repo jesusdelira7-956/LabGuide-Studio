@@ -439,6 +439,10 @@ class LabGuideHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, tts_engine.list_available_voices())
                 return
 
+            if path == "/api/tts/kokoro/status":
+                self._send_json(200, tts_engine.get_kokoro_status())
+                return
+
             if path == "/api/avatars":
                 avatars = presenter_engine.list_avatars()
                 for item in avatars:
@@ -738,6 +742,11 @@ class LabGuideHTTPHandler(http.server.BaseHTTPRequestHandler):
                     consent_confirmed=bool(data.get("consent_confirmed", False)),
                 )
                 self._send_json(200, entry)
+                return
+
+            if path == "/api/tts/kokoro/download":
+                status = tts_engine.start_kokoro_download_async(force=bool(data.get("force", False)))
+                self._send_json(200, status)
                 return
 
             if path == "/api/sessions/render-video":

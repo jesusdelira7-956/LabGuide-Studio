@@ -319,7 +319,7 @@
       },
       {
         ok: data.platform.is_admin,
-        title: "Windows UIPI / Elevation Status",
+        title: "Windows UAC / Elevation Status",
         detail: data.platform.is_admin
           ? "Administrator (Can capture elevated Admin apps)"
           : "Standard User (Admin windows require elevated launch)",
@@ -1453,6 +1453,9 @@
       );
     });
 
+    $("#btn-download-kokoro").addEventListener("click", startKokoroDownload);
+    $("#btn-readiness-download-kokoro").addEventListener("click", startKokoroDownload);
+
     $("#library-search-input").addEventListener("input", () => renderLibrary(state.sessions));
     $("#library-search-form").addEventListener("submit", (e) => e.preventDefault());
 
@@ -1479,10 +1482,116 @@
     });
   }
 
+  function renderKokoroStatus(ks) {
+    if (!ks) return;
+    const badge = $("#kokoro-status-badge");
+    const detail = $("#kokoro-status-detail");
+    const bar = $("#kokoro-progress-bar");
+    const btn1 = $("#btn-download-kokoro");
+    const rStatus = $("#readiness-kokoro-status");
+    const rBar = $("#readiness-kokoro-progress");
+    const btn2 = $("#btn-readiness-download-kokoro");
+
+    const pct = Number(ks.progress_pct || 0);
+    if (ks.state === "ready") {
+      badge.textContent = "CPU Ready (0 MB VRAM)";
+      badge.className = "pill pill-ok";
+      const sizeTxt = `${ks.model_file || "kokoro"} (${ks.model_size_mb || 0} MB) + ${ks.voices_file || "voices"} (${ks.voices_size_mb || 0} MB)`;
+      detail.textContent = `${sizeTxt} · Running on CPUExecutionProvider (0 MB VRAM)`;
+      rStatus.textContent = `Installed: ${sizeTxt} · 0 MB GPU VRAM`;
+      bar.hidden = true;
+      rBar.hidden = true;
+      btn1.disabled = true;
+      btn1.textContent = "Installed (CPU Ready)";
+      btn2.disabled = true;
+      btn2.textContent = "Installed (CPU Ready)";
+    } else if (ks.state === "downloading") {
+      badge.textContent = `Downloading ${pct}%`;
+      badge.className = "pill pill-warn";
+      detail.textContent = ks.message || "Downloading Kokoro-82M CPU weights...";
+      rStatus.textContent = ks.message || "Downloading Kokoro-82M CPU weights...";
+      bar.hidden = false;
+      bar.value = pct;
+      rBar.hidden = false;
+      rBar.value = pct;
+      btn1.disabled = true;
+      btn1.textContent = `Downloading (${pct}%)...`;
+      btn2.disabled = true;
+      btn2.textContent = `Downloading (${pct}%)...`;
+    } else if (ks.state === "error") {
+      badge.textContent = "SAPI Fallback Active";
+      badge.className = "pill pill-warn";
+      const errMsg = ks.error ? `${ks.message} (${ks.error})` : ks.message;
+      detail.textContent = errMsg;
+      rStatus.textContent = errMsg;
+      bar.hidden = true;
+      rBar.hidden = true;
+      btn1.disabled = false;
+      btn1.textContent = "Retry Kokoro-82M Download";
+      btn2.disabled = false;
+      btn2.textContent = "Retry Kokoro-82M Download";
+    } else {
+      badge.textContent = "Optional (SAPI Active)";
+      badge.className = "pill pill-neutral";
+      detail.textContent = ks.message || "~115–310 MB CPU-only (0 MB VRAM) · Windows SAPI fallback works offline.";
+      rStatus.textContent = ks.message || "Optional Kokoro-82M CPU weights not installed. Windows SAPI fallback active.";
+      bar.hidden = true;
+      rBar.hidden = true;
+      btn1.disabled = false;
+      btn1.textContent = "Download Kokoro-82M Voices (CPU)";
+      btn2.disabled = false;
+      btn2.textContent = "Download Kokoro-82M (CPU, 0 MB VRAM)";
+    }
+  }
+
+  function pollKokoroStatus() {
+    if (state.kokoroPollTimer) {
+      clearTimeout(state.kokoroPollTimer);
+      state.kokoroPollTimer = null;
+    }
+    state.kokoroPollTimer = setTimeout(async () => {
+      try {
+        const ks = await apiGet("/api/tts/kokoro/status");
+        renderKokoroStatus(ks);
+        if (ks.state === "downloading") {
+          pollKokoroStatus();
+        } else if (ks.state === "ready") {
+          await loadVoices();
+          showToast("Kokoro-82M CPU neural voices ready (0 MB VRAM)!");
+        } else if (ks.state === "error") {
+          showToast(`Kokoro download failed: ${ks.error || "Windows SAPI fallback active."}`, true);
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 1200);
+  }
+
+  async function startKokoroDownload() {
+    try {
+      const ks = await apiPost("/api/tts/kokoro/download", { force: false });
+      renderKokoroStatus(ks);
+      if (ks.state === "downloading") {
+        pollKokoroStatus();
+      } else if (ks.state === "ready") {
+        await loadVoices();
+        showToast("Kokoro-82M CPU neural voices already installed (0 MB VRAM)!");
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   async function loadVoices() {
     try {
       const data = await apiGet("/api/tts/voices");
       $("#tts-engine-label").textContent = data.kokoro_ready ? "Kokoro-82M CPU Ready" : "Windows SAPI Fallback";
+      if (data.kokoro_status) {
+        renderKokoroStatus(data.kokoro_status);
+        if (data.kokoro_status.state === "downloading") {
+          pollKokoroStatus();
+        }
+      }
       const sel = $("#vid-voice");
       if (data.voices && data.voices.length > 0) {
         sel.innerHTML = "";

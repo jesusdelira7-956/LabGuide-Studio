@@ -134,6 +134,8 @@ def _render_single_segment(
     consent_confirmed: bool,
     zoom_to_click: bool,
     burn_captions: bool,
+    enable_gpu_pip: bool = False,
+    min_free_vram_mb: int = presenter_engine.HEADROOM_FLOOR_MB,
 ) -> dict[str, Any]:
     num = int(step["step_num"])
     uia = json.loads(step.get("uia_json") or "{}")
@@ -203,16 +205,20 @@ def _render_single_segment(
                 cur_label = next_label
                 next_input_idx += 1
 
+        presenter_preflight_info: Optional[dict[str, Any]] = None
         if presenter_mode == "pip":
             pip_mp4 = tmp_dir / "pip.mp4"
-            presenter_engine.render_pip_avatar_video(
+            _, presenter_preflight = presenter_engine.render_pip_avatar_video_with_preflight(
                 avatar_id=avatar_id,
                 envelope_30fps=tts_res["envelope_30fps"],
                 duration_sec=total_dur,
                 out_mp4=pip_mp4,
                 ffmpeg_exe=ffmpeg_exe,
                 consent_confirmed=consent_confirmed,
+                enable_gpu_pip=enable_gpu_pip,
+                min_free_vram_mb=min_free_vram_mb,
             )
+            presenter_preflight_info = presenter_preflight.to_dict()
             inputs.extend(["-i", str(pip_mp4)])
             filters.append(f"[{cur_label}][{next_input_idx}:v]overlay=W-w-24:H-h-24:shortest=1[vout]")
             cur_label = "vout"
@@ -264,6 +270,7 @@ def _render_single_segment(
         "duration_sec": total_dur,
         "tts_engine": tts_res["engine"],
         "voice": tts_res["voice"],
+        "presenter_preflight": presenter_preflight_info,
     }
 
 
@@ -484,6 +491,7 @@ def _render_brand_card_segment(
         "duration_sec": total_dur,
         "tts_engine": tts_res["engine"],
         "voice": tts_res["voice"],
+        "presenter_preflight": presenter_preflight_info,
     }
 
 
@@ -528,6 +536,8 @@ def render_session_video_sop(
     intro_caption: Optional[str] = None,
     outro_narration: Optional[str] = None,
     outro_caption: Optional[str] = None,
+    enable_gpu_pip: bool = False,
+    min_free_vram_mb: int = presenter_engine.HEADROOM_FLOOR_MB,
 ) -> dict[str, Any]:
     """Render full CPU-only video SOP (Kokoro TTS + zoom-to-click + optional legal PiP + SRT)."""
     if presenter_mode not in {"none", "pip"}:
@@ -602,6 +612,8 @@ def render_session_video_sop(
             consent_confirmed=consent_confirmed,
             zoom_to_click=zoom_to_click,
             burn_captions=burn_captions,
+            enable_gpu_pip=enable_gpu_pip,
+            min_free_vram_mb=min_free_vram_mb,
         )
         used_engine = info["tts_engine"]
         info["start_sec"] = round(cursor_sec, 3)
